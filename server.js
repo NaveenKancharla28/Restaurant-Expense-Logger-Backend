@@ -1,42 +1,45 @@
 const express = require('express');
-const sqlite3 = require('sqlite3').verbose();
 const cors = require('cors');
-const bodyParser = require('body-parser');
+const fs = require('fs');
 const path = require('path');
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 
 // Middleware
 app.use(cors());
-app.use(bodyParser.json());
+app.use(express.json());
 
-// Initialize SQLite Database
-const db = new sqlite3.Database(path.join(__dirname, 'grocery_requests.db'), (err) => {
-    if (err) console.error('❌ Database error:', err);
-    else console.log('✅ Connected to SQLite database');
-});
+// Data file path
+const DATA_FILE = path.join(__dirname, 'data.json');
 
-// Create table if it doesn't exist
-db.serialize(() => {
-    db.run(`
-        CREATE TABLE IF NOT EXISTS grocery_requests (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            submitted_by TEXT DEFAULT 'chef',
-            items TEXT NOT NULL,
-            is_approved BOOLEAN DEFAULT 0,
-            is_delivered BOOLEAN DEFAULT 0,
-            submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            approved_at DATETIME,
-            delivered_at DATETIME,
-            approved_by TEXT,
-            delivered_by TEXT
-        )
-    `, (err) => {
-        if (err) console.error('❌ Table creation error:', err);
-        else console.log('✅ Table ready');
-    });
-});
+// Initialize data
+let data = { requests: [], nextId: 1 };
+
+// Load data from file
+function loadData() {
+    try {
+        if (fs.existsSync(DATA_FILE)) {
+            const fileContent = fs.readFileSync(DATA_FILE, 'utf8');
+            data = JSON.parse(fileContent);
+            console.log('✅ Loaded data from file');
+        }
+    } catch (err) {
+        console.log('📁 Starting with fresh data');
+    }
+}
+
+// Save data to file
+function saveData() {
+    try {
+        fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
+    } catch (err) {
+        console.error('❌ Save error:', err);
+    }
+}
+
+// Load on startup
+loadData();
 
 // MARK: - API Routes
 
@@ -48,28 +51,24 @@ app.post('/api/grocery_requests', (req, res) => {
         return res.status(400).json({ error: 'Invalid items array' });
     }
     
-    const itemsJson = JSON.stringify(items);
+    const newRequest = {
+        id: data.nextId++,
+        submitted_by: 'chef',
+        items: items,
+        is_approved: false,
+        is_delivered: false,
+        submitted_at: new Date().toISOString(),
+        approved_at: null,
+        delivered_at: null,
+        approved_by: null,
+        delivered_by: null
+    };
     
-    db.run(
-        'INSERT INTO grocery_requests (items) VALUES (?)',
-        [itemsJson],
-        function(err) {
-            if (err) {
-                console.error('❌ Insert error:', err);
-                return res.status(500).json({ error: 'Failed to create request' });
-            }
-            
-            console.log(`✅ Created request ID: ${this.lastID}`);
-            res.status(201).json({
-                id: this.lastID,
-                submitted_by: 'chef',
-                items: items,
-                is_approved: false,
-                is_delivered: false,
-                submitted_at: new Date().toISOString()
-            });
-        }
-    );
+    data.requests.push(newRequest);
+    saveData();
+    
+    console.log(`✅ Created request ID: ${newRequest.id}`);
+    res.status(201).json(newRequest);
 });
 
 // Get requests with query parameters:
@@ -82,143 +81,109 @@ app.get('/api/grocery_requests', (req, res) => {
     const showApproved = req.query.approved === 'true';
     const showDelivered = req.query.delivered === 'true';
     
-    let query;
+    let results;
     let logMessage;
     
     if (showAll) {
-        query = 'SELECT * FROM grocery_requests ORDER BY submitted_at DESC';
+        results = [...data.requests].sort((a, b) => 
+            new Date(b.submitted_at) - new Date(a.submitted_at)
+        );
         logMessage = 'total';
     } else if (showDelivered) {
-        query = 'SELECT * FROM grocery_requests WHERE is_delivered = 1 ORDER BY delivered_at DESC';
+        results = data.requests
+            .filter(r => r.is_delivered)
+            .sort((a, b) => new Date(b.delivered_at) - new Date(a.delivered_at));
         logMessage = 'delivered';
     } else if (showApproved) {
-        query = 'SELECT * FROM grocery_requests WHERE is_approved = 1 AND is_delivered = 0 ORDER BY approved_at DESC';
+        results = data.requests
+            .filter(r => r.is_approved && !r.is_delivered)
+            .sort((a, b) => new Date(b.approved_at) - new Date(a.approved_at));
         logMessage = 'approved (pending delivery)';
     } else {
-        query = 'SELECT * FROM grocery_requests WHERE is_approved = 0 AND is_delivered = 0 ORDER BY submitted_at DESC';
+        results = data.requests
+            .filter(r => !r.is_approved && !r.is_delivered)
+            .sort((a, b) => new Date(b.submitted_at) - new Date(a.submitted_at));
         logMessage = 'pending';
     }
     
-    db.all(
-        query,
-        [],
-        (err, rows) => {
-            if (err) {
-                console.error('❌ Query error:', err);
-                return res.status(500).json({ error: 'Failed to fetch requests' });
-            }
-            
-            const formattedRows = rows.map(row => ({
-                id: row.id,
-                submitted_by: row.submitted_by,
-                items: JSON.parse(row.items),
-                is_approved: row.is_approved === 1,
-                is_delivered: row.is_delivered === 1,
-                submitted_at: row.submitted_at,
-                approved_at: row.approved_at,
-                delivered_at: row.delivered_at,
-                approved_by: row.approved_by,
-                delivered_by: row.delivered_by
-            }));
-            
-            console.log(`📦 Fetched ${formattedRows.length} ${logMessage} requests`);
-            res.json(formattedRows);
-        }
-    );
+    console.log(`📦 Fetched ${results.length} ${logMessage} requests`);
+    res.json(results);
 });
 
 // Get single request
 app.get('/api/grocery_requests/:id', (req, res) => {
-    const { id } = req.params;
+    const id = parseInt(req.params.id);
+    const request = data.requests.find(r => r.id === id);
     
-    db.get('SELECT * FROM grocery_requests WHERE id = ?', [id], (err, row) => {
-        if (err) return res.status(500).json({ error: 'Database error' });
-        if (!row) return res.status(404).json({ error: 'Request not found' });
-        
-        res.json({
-            id: row.id,
-            submitted_by: row.submitted_by,
-            items: JSON.parse(row.items),
-            is_approved: row.is_approved === 1,
-            is_delivered: row.is_delivered === 1,
-            submitted_at: row.submitted_at,
-            approved_at: row.approved_at,
-            delivered_at: row.delivered_at,
-            approved_by: row.approved_by,
-            delivered_by: row.delivered_by
-        });
-    });
+    if (!request) {
+        return res.status(404).json({ error: 'Request not found' });
+    }
+    
+    res.json(request);
 });
 
 // Approve request (Manager)
 app.put('/api/grocery_requests/:id/approve', (req, res) => {
-    const { id } = req.params;
+    const id = parseInt(req.params.id);
     const { approved_items, approved_by = 'manager' } = req.body;
     
-    const approvedItemsJson = JSON.stringify(approved_items || []);
-    const approvedAt = new Date().toISOString();
+    const request = data.requests.find(r => r.id === id);
     
-    db.run(
-        'UPDATE grocery_requests SET is_approved = 1, approved_at = ?, approved_by = ?, items = ? WHERE id = ?',
-        [approvedAt, approved_by, approvedItemsJson, id],
-        function(err) {
-            if (err) return res.status(500).json({ error: 'Failed to approve' });
-            if (this.changes === 0) return res.status(404).json({ error: 'Request not found' });
-            
-            console.log(`✅ Approved request ID: ${id}`);
-            res.json({ success: true, id: id });
-        }
-    );
+    if (!request) {
+        return res.status(404).json({ error: 'Request not found' });
+    }
+    
+    request.is_approved = true;
+    request.approved_at = new Date().toISOString();
+    request.approved_by = approved_by;
+    if (approved_items) {
+        request.items = approved_items;
+    }
+    
+    saveData();
+    
+    console.log(`✅ Approved request ID: ${id}`);
+    res.json({ success: true, id: id });
 });
 
 // Mark as delivered (Staff)
 app.put('/api/grocery_requests/:id/deliver', (req, res) => {
-    const { id } = req.params;
+    const id = parseInt(req.params.id);
     const { delivered_by = 'staff' } = req.body;
     
-    const deliveredAt = new Date().toISOString();
+    const request = data.requests.find(r => r.id === id);
     
-    db.run(
-        'UPDATE grocery_requests SET is_delivered = 1, delivered_at = ?, delivered_by = ? WHERE id = ?',
-        [deliveredAt, delivered_by, id],
-        function(err) {
-            if (err) return res.status(500).json({ error: 'Failed to mark delivered' });
-            if (this.changes === 0) return res.status(404).json({ error: 'Request not found' });
-            
-            console.log(`✅ Marked delivered: ${id}`);
-            res.json({ success: true, id: id });
-        }
-    );
-});
-
-// Get delivered requests
-app.get('/api/grocery_requests/delivered', (req, res) => {
-    const query = 'SELECT * FROM grocery_requests WHERE is_delivered = 1 ORDER BY delivered_at DESC';
+    if (!request) {
+        return res.status(404).json({ error: 'Request not found' });
+    }
     
-    db.all(query, [], (err, rows) => {
-        if (err) return res.status(500).json({ error: 'Database error' });
-        
-        const formattedRows = rows.map(row => ({
-            id: row.id,
-            submitted_by: row.submitted_by,
-            items: JSON.parse(row.items),
-            is_approved: row.is_approved === 1,
-            is_delivered: row.is_delivered === 1,
-            submitted_at: row.submitted_at,
-            approved_at: row.approved_at,
-            delivered_at: row.delivered_at,
-            approved_by: row.approved_by,
-            delivered_by: row.delivered_by
-        }));
-        
-        console.log(`📦 Fetched ${formattedRows.length} delivered requests`);
-        res.json(formattedRows);
-    });
+    request.is_delivered = true;
+    request.delivered_at = new Date().toISOString();
+    request.delivered_by = delivered_by;
+    
+    saveData();
+    
+    console.log(`✅ Marked delivered: ${id}`);
+    res.json({ success: true, id: id });
 });
 
 // Health check
 app.get('/health', (req, res) => {
-    res.json({ status: 'ok', message: 'Server is running' });
+    res.json({ status: 'ok', message: 'Server is running', requests: data.requests.length });
+});
+
+// Root route
+app.get('/', (req, res) => {
+    res.json({ 
+        message: 'Restaurant Expense Logger API',
+        endpoints: [
+            'GET /api/grocery_requests',
+            'POST /api/grocery_requests',
+            'PUT /api/grocery_requests/:id/approve',
+            'PUT /api/grocery_requests/:id/deliver',
+            'GET /health'
+        ]
+    });
 });
 
 // Error handling
@@ -228,16 +193,7 @@ app.use((err, req, res, next) => {
 });
 
 // Start server
-app.listen(PORT, () => {
-    console.log(`\n🚀 Server running on http://localhost:${PORT}`);
-    console.log(`📍 Health check: http://localhost:${PORT}/health\n`);
-});
-
-// Graceful shutdown
-process.on('SIGINT', () => {
-    db.close((err) => {
-        if (err) console.error('Database close error:', err);
-        console.log('\n✅ Database closed');
-        process.exit(0);
-    });
+app.listen(PORT, '0.0.0.0', () => {
+    console.log(`\n🚀 Server running on port ${PORT}`);
+    console.log(`📍 Health check: /health\n`);
 });
