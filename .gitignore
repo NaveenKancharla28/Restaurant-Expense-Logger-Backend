@@ -1,5 +1,4 @@
 node_modules/
-*.db
 *.log
-.DS_Store
 .env
+grocery_requests.db

@@ -1,16 +1,19 @@
 {
-  "name": "restaurant-backend",
+  "name": "backend",
   "version": "1.0.0",
-  "description": "Restaurant Expense Logger Backend API",
-  "main": "server.js",
-  "engines": {
-    "node": ">=18.0.0"
-  },
+  "description": "",
+  "main": "index.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "dev": "node server.js"
   },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
   "dependencies": {
+    "body-parser": "^2.2.1",
     "cors": "^2.8.5",
-    "express": "^4.21.2"
+    "express": "^5.2.1",
+    "sqlite3": "^5.1.7"
   }
 }
